@@ -51,3 +51,23 @@ E o mesmo nos `UPDATE … SET estoque_transito = v.qtd`:
 ## Rollback
 
 Reimportar o JSON salvo no passo 2.
+
+## ERP INTEGRAÇÃO: comparação por tabela (2026-12-17)
+
+O ramo agendado do `IJ5BbOBcRMDF8Fjr` comparava e roteava só por `codigo_erp`. O mesmo produto mora em mais de uma tabela (ar-condicionado em consumer + reseller, peça em installer + reseller), e o `Map` ficava com a última tabela lida do banco e com o último destino do ERP. A comparação olhava uma cópia e o update ia para outra, então nunca convergia:
+
+- `products_installer`: 145.279 updates desde 13/11 (~170 por hora, quase todos não-HOT, com embedding novo a cada vez), contra 1.021 em consumer e 3.622 em reseller.
+- 1.062 produtos com preço diferente entre tabelas. Em consumer + reseller, 777 de 778. Numa amostra de 40, reseller batia com o ERP em 33 e consumer em nenhuma.
+- Uma execução (473690) montou 395 updates, 2 inserts e 71 deletes.
+
+Mudanças, feitas via API do n8n (backup em `docs/backups/n8n/wf-IJ5BbOBcRMDF8Fjr-2026-12-17.json`, fora do git):
+
+- **Execute a SQL query**: um `UNION ALL` com a tabela de cada linha (`t` = C/I/R/A), `codigo_erp`, `preco_venda` e `metadata`, no lugar de quatro `SELECT metadata`.
+- **Code in JavaScript1**: chave `rota|codigo_erp`. Toda cópia que existe no banco é comparada com o ERP e atualizada na própria tabela; insert só nos destinos do ERP; delete continua só sinalizado (`Switch4` desligado e sem saída). Preço compara a coluna `preco_venda`, com meio centavo de tolerância.
+- **variaveis4 / variaveis5**: `metadata` passa a sair de `JSON.stringify`. O template antigo quebrava o JSON quando o nome tinha aspas (10 produtos), e esses voltavam como "novos" toda hora.
+
+A primeira execução depois do desbloqueio do Supabase corrige de uma vez as cópias atrasadas (~1.100 updates com embedding). Daí em diante, só o que o ERP mudou.
+
+Efeito colateral: a API pública do n8n recusa `settings.availableInMCP`, então o workflow saiu do MCP do n8n. Religar em Settings no editor, se fizer falta.
+
+Validação: `n_tup_upd` de `products_installer` em 22:40 UTC de 17/12 era 145.279. Depois da primeira execução completa, cada hora deve somar só os produtos que mudaram no ERP.
