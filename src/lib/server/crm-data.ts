@@ -170,7 +170,7 @@ type GeneratedImageRow = {
   image_description: string | null;
 };
 
-/** Imagens geradas dentro do CRM (/chatbot), indexadas por lead_id. Tabela
+/** Imagens geradas pelo antigo gerador do CRM, indexadas por lead_id. Tabela
  * separada da acima porque o produtor e as colunas são outros. */
 type CrmImageRow = {
   id: string;
