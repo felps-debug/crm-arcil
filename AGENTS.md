@@ -133,7 +133,9 @@ Contagem de produto é por `codigo_erp` (a mesma geladeira tem uma linha por seg
 
 **Busca dos agentes de IA só devolve produto com saldo.** As RPCs `hybrid_search_{consumer,reseller,installer,builder,any}` (usadas pela edge function `hybrid-search`, que o sub-workflow `RAG 2 - Arcil` chama) filtram `estoque > 0` nos dois ramos da busca, antes do ranking (migração `20261008_busca_so_com_estoque`). Regra do negócio: **nunca oferecer produto sem estoque** — `estoque_transito` e saldo nulo também ficam de fora; pedido sem resultado vira linha em `out_of_stock_requests`. Antes, a Renata ofereceu 3 modelos zerados e deixou de fora os Philco 60.000 que tinham saldo (30/09/2026). Reversão em `docs/backups/rollback-busca-sem-filtro-estoque-20261008.sql` (pasta fora do Git; regenerável da migração).
 
-**O sync regrava todas as linhas mesmo sem mudança** (~2,4 mi de updates em `products_reseller`, que tem 1.509 linhas) — é o maior consumidor de CPU do banco. Correção descrita em `specs/001-otimizar-performance-crm/contracts/erp-sync-change.md` (`IS DISTINCT FROM` nos UPDATEs). `estoque_transito` (migração `20260824_add_estoque_transito.sql`) rastreia o que está a caminho, separado do vendável.
+**Os dois syncs só gravam o que mudou.** O "ERP — SALDO DE ESTOQUE" regravava todas as linhas toda hora (~2,4 mi de updates em `products_reseller`) até ganhar `IS DISTINCT FROM` nos UPDATEs (2026-09-23). O "ERP INTEGRAÇÃO" (nome, marca, grupo, preço e embedding) comparava o ERP com uma cópia só do produto e mandava o update para outra tabela: regravava ~170 produtos por hora em `products_installer` e deixou 777 ar-condicionados com preço velho em `products_consumer`. Desde 2026-12-17 compara cada cópia na própria tabela. Detalhes e rollback em `specs/001-otimizar-performance-crm/contracts/erp-sync-change.md`.
+
+`estoque_transito` (migração `20260824_add_estoque_transito.sql`) rastreia o que está a caminho, separado do vendável.
 
 ### Lista de bloqueio (`blocked_phones`)
 
