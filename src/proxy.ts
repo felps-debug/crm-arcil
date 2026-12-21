@@ -2,16 +2,14 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/env";
 
-// In-memory sliding-window limiter, scoped to the handful of routes that are
-// either unauthenticated (check-result) or trigger paid/real-world side effects
-// (OpenAI calls, WhatsApp dispatch via cobranca or Chatwoot). Good enough as a
-// first line of defense for a single-instance deploy; swap for Upstash
+// In-memory sliding-window limiter, scoped to the handful of routes that
+// trigger paid/real-world side effects (WhatsApp dispatch via cobranca or
+// Chatwoot) or write on every screen open. Good enough as a first line of
+// defense for a single-instance deploy; swap for Upstash
 // Ratelimit if traffic grows across multiple serverless instances (state here
 // doesn't share across them).
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMITS: Record<string, number> = {
-  "/api/check-result": 20,
-  "/api/generate-image": 10,
   "/api/cobranca/disparo": 5,
   "/api/cobranca/reenviar-nao-disparados": 5,
   // Grava em performance_traces a cada abertura de tela; o teto só impede que

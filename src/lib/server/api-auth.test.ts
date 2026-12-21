@@ -179,7 +179,7 @@ describe("papel com escopo de segmento (installer_manager)", () => {
 
   it("não ganha acesso a módulo de gestão pelas rotas de permissão", async () => {
     comPapel("installer_manager");
-    for (const perm of ["manage_cobranca", "manage_estoque", "manage_gerador_imagem", "manage_atendimento", "view_all"]) {
+    for (const perm of ["manage_cobranca", "manage_estoque", "manage_atendimento", "view_all"]) {
       expect((await requireApiPermission(perm)).response?.status).toBe(403);
     }
   });

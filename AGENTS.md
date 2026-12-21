@@ -12,9 +12,7 @@ This version has breaking changes — APIs, conventions, and file structure may 
 - **Next.js 16** (App Router) + React 19 + TypeScript
 - **Supabase** (auth + database + storage + realtime)
 - **Chatwoot** (Application API) — caixa de atendimento em `/atendimento`
-- **n8n** (geração de imagem do chatbot) + **serviço Python externo** (disparo de cobrança)
-- **OpenAI GPT-4o** (chatbot + vision, no CRM) / **Seedream 5.0 Pro** (BytePlus ModelArk) via n8n para a imagem
-- **sharp + satori** (composição da prévia técnica no servidor)
+- **n8n** (agentes de WhatsApp, syncs do ERP) + **serviço Python externo** (disparo de cobrança)
 - **Sentry** (`@sentry/nextjs`) — opcional, desliga sozinho sem DSN
 - **Tailwind CSS v4** + Framer Motion + Recharts
 - **Vitest** (unit) + **Playwright** (e2e)
@@ -31,8 +29,9 @@ npm run test:e2e   playwright test
 ```
 
 CI (`.github/workflows/ci.yml`) roda lint → typecheck → test → build e depois e2e.
-Usa `npm install`, **não `npm ci`**: o lockfile foi gerado no Windows e não carrega
+Usa `npm install`, **não `npm ci`**: o lockfile foi gerado no Windows e não carregava
 as optional deps Linux-only (binários do sharp), o que fazia `npm ci` falhar no runner.
+O `sharp` saiu junto com o gerador de imagem (2026-12-17); dá para tentar voltar ao `npm ci`.
 
 ## Estrutura de pastas
 
@@ -47,7 +46,6 @@ src/
     agentes/          → Monitoramento dos agentes IA por segmento
     atendimento/      → Caixa de entrada Chatwoot (conversas, inboxes, mensagens)
     cerebro/          → "Cerebro Arcil" — placeholder, em construção
-    chatbot/          → Gerador de imagem de instalação de AC (wizard + marcação)
     cobranca/         → Disparo, monitoramento, board financeiro, follow-ups
     demanda-estoque/  → Catálogo de produtos + sinal de demanda
     leads/            → Tabela de leads com filtros
@@ -56,7 +54,6 @@ src/
       admin/users/, admin/users/[id]/, admin/leads/[id]/, admin/activity/
       agents/summary/, agents/[id]/conversations/
       atendimento/inboxes/, atendimento/conversations/[id]/messages/
-      check-result/
       cobranca/disparo/            → valida telefones, chama o Python, confere gravação
       cobranca/financial-handoffs/
       cobranca/reenviar-nao-disparados/
@@ -64,10 +61,8 @@ src/
                                      request (permissão por seção, Server-Timing)
       dashboard/summary/, dashboard/pending-center/  (compatibilidade)
       perf/traces/                 → etapas medidas no browser → performance_traces
-      generate-image/, generate-image/condensadora-local/
       inventory/summary/
       leads/, leads/[id]/, leads/[id]/conversations/, leads/[id]/financial-handoff/
-      products/search/
   components/
     console/   → console-shell.tsx (ConsolePage, ConsoleCard, ConsoleMetric,
                  ConsoleStatus, ConsoleButton, ConsoleInput, ConsoleTable,
@@ -91,8 +86,7 @@ src/
     realtime-sections.ts → tabela → seções do dashboard + janela de 2 s
     perf/              → trace-context (AsyncLocalStorage, timeStage, conta idas
                          ao Supabase), trace-server, trace-client, trace-validate
-    marcacao.ts        → geometria da marcação sobre a foto (fração 0-1)
-    watermark-badge.ts, versiculo-do-dia.ts, utils.ts
+    versiculo-do-dia.ts, utils.ts
     chatwoot/client.ts → Chatwoot Application API (lança erro só na 1ª request)
     supabase/          → client.ts (browser), server.ts (cookies), admin.ts
                          (service role — só em API routes), queries.ts
@@ -110,8 +104,6 @@ src/
       crm-data.ts          → (72 KB) agregações do CRM
       crm-metrics.ts, crm-labels.ts, demanda.ts
       financial-handoff.ts → handoff financeiro → vendedor
-      installation-overlay.ts / preview-annotations.ts / satori-nodes.ts /
-      guide-mask.ts / preservar-foto.ts / inspetor-cena.ts / previa-tipos.ts
       env-guard.ts
   types/index.ts   → tipos das tabelas Supabase
   types/api.ts     → contratos das rotas /api
@@ -128,9 +120,9 @@ scripts/seed.mjs, scripts/generate-arcil-checklist-pdf.mjs
 
 - **Projeto ID:** `swcqvrowqwylcegrcesu`
 - **URL:** `https://swcqvrowqwylcegrcesu.supabase.co`
-- **Tabelas principais:** `leads`, `followups`, `cobranca_log`, `cobranca_empresas`, `vendors`, `conversations`, `messages`, `user_profiles`, `financial_handoff_resolutions`, `cobranca_handoff_boleto_decisions`, `out_of_stock_requests`, `crm_image_generations`, `activity_log`
+- **Tabelas principais:** `leads`, `followups`, `cobranca_log`, `cobranca_empresas`, `vendors`, `conversations`, `messages`, `user_profiles`, `financial_handoff_resolutions`, `cobranca_handoff_boleto_decisions`, `out_of_stock_requests`, `activity_log`
 - **Produtos:** não existe `products_cache`. O catálogo vive em quatro tabelas por segmento — `products_consumer`, `products_reseller`, `products_installer`, `products_builder_architect` — e o CRM as unifica em `fetchProducts()`.
-- **Buckets:** `chatbot-images` (fotos da parede), `PDF` (imagens geradas)
+- **Buckets:** `chatbot-images` (fotos da parede) e `PDF` (imagens geradas) são do gerador de imagem, removido do CRM em 2026-12-17. Continuam no Storage com o histórico, assim como `image_generations` / `generated_images`, que o drawer do lead ainda mostra.
 - **Migrações:** versionadas em `supabase/migrations/`. Toda mudança de schema entra como arquivo novo ali — não editar migração já aplicada.
 
 ### Estoque
@@ -141,7 +133,9 @@ Contagem de produto é por `codigo_erp` (a mesma geladeira tem uma linha por seg
 
 **Busca dos agentes de IA só devolve produto com saldo.** As RPCs `hybrid_search_{consumer,reseller,installer,builder,any}` (usadas pela edge function `hybrid-search`, que o sub-workflow `RAG 2 - Arcil` chama) filtram `estoque > 0` nos dois ramos da busca, antes do ranking (migração `20261008_busca_so_com_estoque`). Regra do negócio: **nunca oferecer produto sem estoque** — `estoque_transito` e saldo nulo também ficam de fora; pedido sem resultado vira linha em `out_of_stock_requests`. Antes, a Renata ofereceu 3 modelos zerados e deixou de fora os Philco 60.000 que tinham saldo (30/09/2026). Reversão em `docs/backups/rollback-busca-sem-filtro-estoque-20261008.sql` (pasta fora do Git; regenerável da migração).
 
-**O sync regrava todas as linhas mesmo sem mudança** (~2,4 mi de updates em `products_reseller`, que tem 1.509 linhas) — é o maior consumidor de CPU do banco. Correção descrita em `specs/001-otimizar-performance-crm/contracts/erp-sync-change.md` (`IS DISTINCT FROM` nos UPDATEs). `estoque_transito` (migração `20260824_add_estoque_transito.sql`) rastreia o que está a caminho, separado do vendável.
+**Os dois syncs só gravam o que mudou.** O "ERP — SALDO DE ESTOQUE" regravava todas as linhas toda hora (~2,4 mi de updates em `products_reseller`) até ganhar `IS DISTINCT FROM` nos UPDATEs (2026-09-23). O "ERP INTEGRAÇÃO" (nome, marca, grupo, preço e embedding) comparava o ERP com uma cópia só do produto e mandava o update para outra tabela: regravava ~170 produtos por hora em `products_installer` e deixou 777 ar-condicionados com preço velho em `products_consumer`. Desde 2026-12-17 compara cada cópia na própria tabela. Detalhes e rollback em `specs/001-otimizar-performance-crm/contracts/erp-sync-change.md`.
+
+`estoque_transito` (migração `20260824_add_estoque_transito.sql`) rastreia o que está a caminho, separado do vendável.
 
 ### Lista de bloqueio (`blocked_phones`)
 
@@ -169,8 +163,8 @@ Criada automaticamente via trigger `on_auth_user_created` quando um usuário é 
 
 | Role        | Permissões                                                                                          |
 |-------------|-----------------------------------------------------------------------------------------------------|
-| superadmin  | view_all, manage_users, manage_roles, manage_cobranca, manage_estoque, manage_gerador_imagem, manage_atendimento |
-| owner       | view_all, manage_cobranca, manage_estoque, manage_gerador_imagem, manage_atendimento                |
+| superadmin  | view_all, manage_users, manage_roles, manage_cobranca, manage_estoque, manage_atendimento            |
+| owner       | view_all, manage_cobranca, manage_estoque, manage_atendimento                                        |
 | manager     | view_all, manage_cobranca, manage_atendimento                                                        |
 | vendor      | view_leads                                                                                           |
 | employee    | view_leads                                                                                           |
@@ -206,14 +200,9 @@ Toda leitura passa por `src/lib/env.ts`, que remove não-ASCII e BOM — env var
 NEXT_PUBLIC_SUPABASE_URL=https://swcqvrowqwylcegrcesu.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 SUPABASE_SERVICE_ROLE_KEY=...        ← /api/admin/* e todo uso de createAdminClient
-OPENAI_API_KEY=...
 ```
 
-**Chatbot / gerador de imagem:**
-```
-N8N_CHATBOT_WEBHOOK=...              ← webhook do n8n que gera a cena
-N8N_CONDENSADORA_WEBHOOK=...         ← prévia do local da condensadora
-```
+`OPENAI_API_KEY`, `N8N_CHATBOT_WEBHOOK` e `N8N_CONDENSADORA_WEBHOOK` eram do gerador de imagem e não são mais lidas; podem sair da Vercel.
 
 **Atendimento (Chatwoot):**
 ```
@@ -241,8 +230,6 @@ NEXT_PUBLIC_TURNSTILE_SITE_KEY=...   ← sem isso o captcha do login some silenc
 NEXT_PUBLIC_SENTRY_DSN=...           ← client
 SENTRY_DSN=...                       ← server/edge
 SENTRY_ORG=, SENTRY_PROJECT=, SENTRY_AUTH_TOKEN=   ← upload de sourcemap no build
-INFRA_VISUAL=vetorial|gemini_3d     ← padrão modelo_3d (ver "Divisão de responsabilidade")
-PREVIA_DUMP=1                        ← dump de debug da prévia
 ```
 Sem DSN, o Sentry fica desabilitado e não envia nada — é seguro deixar em branco.
 
@@ -264,46 +251,11 @@ no `.env.local` é resíduo e não é lido por nenhum código.
 
 Abas de `/cobranca`: Disparar · Logs · Financeiro (board de handoff) · Follow-ups · Técnico (superadmin).
 
-## Fluxo do Chatbot (Gerador de Imagem AC)
+## Gerador de imagem (removido em 2026-12-17)
 
-1. Wizard em grupos (`_components/step-groups.ts`): ambiente + produto do ERP, foto (upload direto para `chatbot-images`), marcação, e perguntas técnicas **só de opção fixa ou medida** — texto livre já levou "NAO SEI DIZER" para a imagem do cliente. `lib/alertas-instalacao.ts` mostra avisos de garantia na hora (tensão × aparelho, dreno com bomba, obstáculo perto do aparelho, ponto a executar).
-2. `/api/generate-image` analisa a foto com visão, chama o n8n da cena principal **e** o da condensadora (`lib/server/cena-condensadora.ts`) em paralelo.
-3. O inspetor (`lib/server/inspetor-cena.ts`) confere a cena: ambiente preservado, infra por dentro (raio-x), aparelho igual ao produto, montagem certa para o tipo, sem letra. **Só avisa — nunca gera de novo sozinho.** Teto fixo de custo: uma cena principal (~R$ 0,80) + uma condensadora (~R$ 0,80) por prévia; a condensadora fica em cache por produto + local (`PDF/condensadora-cache-{codigo_erp}-{local}`), então a partir da 2ª prévia da mesma combinação sai ~R$ 0,85. Vazamento da guia vira aviso; queda do Seedream (ECONNRESET ~60 s, frequente) vira erro com "Tentar novamente" — repetir é decisão do vendedor.
-4. `lib/server/preservar-foto.ts` devolve os pixels da foto original fora da zona da instalação (pula se a cena veio reenquadrada — `LIMIAR_DESALINHO`, ver log `[preservarFoto]`).
-5. `installation-overlay.ts` compõe a **prancha Arcil**: foto à esquerda (só legendas presas ao aparelho por cima) + faixa fixa de 600 px à direita (condensadora, modelo, cuidados de garantia, QR, "Imagem gerada pela IA da Arcil"), sempre 1600 px de altura.
-6. A resposta traz `cenaUrl` (cena crua) e `condensadoraUrl`: um ajuste manda as duas de volta, para o modelo não receber a faixa como referência e a condensadora não ser paga de novo.
+A tela `/chatbot`, as rotas `generate-image`, `check-result` e `products/search`, a permissão `manage_gerador_imagem` e a composição da prévia (`sharp` + `satori`) saíram do CRM: o cliente deixou de usar. O histórico continua no banco e no Storage (ver Supabase acima). No n8n, o grupo do `Webhook` de path `6fdf0bcb-…` dentro de `PVtyGZ6gQrBABe83` era o do CRM e ficou sem chamador; os outros dois grupos do mesmo canvas não são do CRM. O código está no histórico do git, antes do commit que removeu.
 
-Nota de garantia por marca (`brand_warranty_notes`) só aparece com `origem = 'manual'`. As linhas `ia` antigas ficam no banco e são ignoradas.
-
-### Marcação na foto
-
-Logo depois do upload da foto, o vendedor marca sobre ela (`_components/marcador-instalacao.tsx`): retângulo do aparelho (obrigatório), traçado da tubulação e ponto elétrico (opcionais). Tudo em fração 0-1 do lado da foto — pixel de tela não sobrevive à diferença de tamanho entre o celular, a cena que o Gemini devolve e a composição final.
-
-A marcação alimenta dois destinos com precisões diferentes:
-
-- **imagem-guia** (`lib/server/guide-mask.ts`): a foto com retângulo magenta / linha ciano / ponto amarelo desenhados por cima, mandada como uma imagem a mais pro Gemini. Modelo de imagem obedece máscara visual; não obedece coordenada escrita. As cores são impossíveis num ambiente residencial de propósito, e o prompt do n8n proíbe reproduzi-las na saída.
-- **âncora exata** da camada vetorial (`lib/server/preview-annotations.ts`): callouts com linha de chamada, cotas, rota colorida e fluxo de ar caem no lugar que o vendedor marcou.
-
-Pular a marcação é sempre permitido: sem ela a prancha sai sem as legendas presas ao aparelho e sem a preservação da foto (não há zona da instalação conhecida).
-
-### Divisão de responsabilidade (não quebrar)
-
-O modelo de imagem desenha SÓ a cena física: sala, aparelho e — no modo padrão `modelo_3d` — a tubulação/canaleta em 3D, **sem nenhuma letra**. Todo texto, cota, ícone, legenda e fluxo de ar é vetor desenhado por `installation-overlay.ts` / `preview-annotations.ts` com satori e fonte local. Modelo de imagem erra texto — o Gemini já escreveu "2,80m" onde o vendedor respondeu 2,70 e "FLOXO DE AR"; o Seedream, "EVAPORADora" e "eté o teto". Quem desenha o quê por modo: `ModoInfra` em `lib/server/previa-tipos.ts` (`modelo_3d` padrão, `gemini_3d` legado com texto do modelo, `vetorial` CRM desenha tudo).
-
-`preview-annotations.ts` desenha só linha em SVG; o texto vem como nó satori por cima. SVG embutido como `<img>` NÃO recebe as fontes passadas ao `satori()`, e `<text>` ali sai em branco.
-
-### n8n: só um dos grupos é nosso
-
-`PVtyGZ6gQrBABe83` tem três grupos de nós no mesmo canvas. O do CRM é o do `Webhook` de path `6fdf0bcb-…` (o que bate com `N8N_CHATBOT_WEBHOOK`):
-
-```
-Webhook → Edit Fields2 → MONTA PROMPT SEEDREAM (Code) → HTTP Request1 (Seedream 5.0 Pro)
-  → BAIXA IMAGEM SEEDREAM → COLOCA NO STORAGE3 → link da imagem2 → Respond to Webhook
-```
-
-- **MONTA PROMPT SEEDREAM**: prompt montado por código a partir das respostas do vendedor (antes um GPT-5.1 fazia isso — a conta ficou sem crédito em 2026-09-24 e o gerador parou). Mesmas regras do roteiro antigo; imagens na ordem base → produto → referência da família → guia.
-- **HTTP Request1**: `POST https://ark.ap-southeast.bytepluses.com/api/v3/images/generations`, modelo `dola-seedream-5-0-pro-260628` (o flash é `dola-seedream-5-0-flash-260915`), credencial n8n **"Seedream (BytePlus ModelArk)"**, `size` no mesmo formato da foto base (o CRM desenha por cima em frações). Não aceita `sequential_image_generation`. 55-140 s por imagem (varia com a carga da BytePlus); o nó corta em 180 s e o CRM espera até 240 s.
-- **`response_format: "url"`, nunca `b64_json`**: com a imagem embutida na resposta (~0,9 MB vindo de Singapura), a conexão caía no meio da transferência (`ECONNRESET` / `aborted`, 2 de 6 chamadas em 2026-10-02/03) e a imagem — já gerada e cobrada — se perdia. Com o link, **BAIXA IMAGEM SEEDREAM** baixa a imagem em separado, com até 4 tentativas, sem gerar de novo (o link vale 24 h).
+## n8n
 
 **Armadilha:** com o editor do n8n aberto numa aba, salvar de lá sobrescreve qualquer alteração feita via API depois que a aba foi aberta — o editor grava o estado inteiro que tem em memória. Um ramo inteiro (modo de ajuste) já sumiu assim. Recarregue a aba antes de editar manualmente.
 
@@ -317,13 +269,11 @@ Webhook → Edit Fields2 → MONTA PROMPT SEEDREAM (Code) → HTTP Request1 (See
 
 ## Armadilhas conhecidas
 
-- **`npm ci` falha.** O lockfile nasceu no Windows e não tem as optional deps Linux do `sharp`. Use `npm install` (é o que o CI faz).
-- **`sharp` some do `node_modules` sozinho.** Sintoma: `typecheck` cospe `TS2307: Cannot find module 'sharp'` em 5 arquivos, `installation-overlay.test.ts` falha ao importar, e o `build` morre com `Cannot find module 'require-in-the-middle'`. Conserto: `npm install`. Não é bug do repo.
 - **Lint local varre `.worktrees/`.** `eslint.config.mjs` ignora `.claude/worktrees/**`, mas os worktrees deste repo ficam em `/.worktrees/` (raiz). Resultado: `npm run lint` acha milhares de problemas dentro de checkouts aninhados. O CI passa porque lá não existe `.worktrees/`. Pra ver só o código real: `npx eslint src e2e scripts`.
 - **`src/proxy.ts` roda em toda request**, `/login` inclusive, e constrói o client Supabase sem condição. Sem `NEXT_PUBLIC_SUPABASE_*` ele 500a antes de qualquer página aparecer — inclusive o próprio formulário de login.
 - **Realtime emite um evento por linha.** Disparo em lote grava dezenas de linhas de uma vez. Agrupe numa janela de 2 s que abre no primeiro evento e **não reinicia** (`REALTIME_WINDOW_MS` em `lib/realtime-sections.ts`) — debounce que reinicia adia a tela indefinidamente durante um lote grande. No dashboard, cada tabela só invalida as seções que dependem dela.
 - **Admin client ignora RLS.** Dado que o browser lia com RLS e passou a vir por rota com `createAdminClient` precisa da regra reaplicada à mão na rota — ex.: `activity`/`urgentFollowups` no snapshot exigem staff, porque a RLS `staff_read_*` barrava a role client.
-- **`use-current-user` não seta `loading` em refresh de token.** O Supabase dispara `onAuthStateChange` toda vez que a aba volta ao foco; como `AccessGuard` desmonta os filhos enquanto carrega, isso apagava o estado do wizard do Gerador de Imagem só de trocar de aba.
+- **`use-current-user` não seta `loading` em refresh de token.** O Supabase dispara `onAuthStateChange` toda vez que a aba volta ao foco; como `AccessGuard` desmonta os filhos enquanto carrega, isso apagava o estado de formulários longos (era o wizard do antigo gerador de imagem) só de trocar de aba.
 
 ## Deploy (Vercel)
 
